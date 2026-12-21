@@ -1,0 +1,14 @@
+# Ignore all content unless a rule below explicitly admits it.
+*
+!/.gitignore
+
+# To admit a component, open its directory and list the paths to publish.
+# Example:
+# !/h5106_monitor/
+# !/h5106_monitor/README.md
+# !/h5106_monitor/components/
+# !/h5106_monitor/components/**
+#
+# Keep generated Python files out of any admitted source tree.
+__pycache__/
+*.py[cod]
