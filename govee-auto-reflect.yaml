@@ -1,0 +1,179 @@
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - script.execute:
+          id: apply_auto_reflect_sensor
+          entity_id: !lambda return id(auto_reflect_sensor_id);
+
+api:
+  # The device-page text field reuses the linked wizard input's runtime
+  # subscription rebinding, even when the wizard UI is never opened.
+  wizard:
+    pages:
+      - title: AutoReflect
+        inputs:
+          - entity: ${auto_reflect_source_id}
+            description: Room temperature sensor to use for AutoReflect.
+            target:
+              entity:
+                - domain: sensor
+                  device_class: temperature
+        entities:
+          - id: ${auto_reflect_source_id}_unit
+            description: Detect the sensor unit automatically or select it manually.
+  actions:
+    - action: auto_reflect
+      variables:
+        temperature_c: float
+      then:
+        - if:
+            condition:
+              lambda: return !id(auto_reflect_sensor_id).empty();
+            then:
+              - script.execute:
+                  id: publish_auto_reflect_temperature
+                  temperature_c: !lambda return temperature_c;
+  on_client_disconnected:
+    - if:
+        condition:
+          not:
+            api.connected:
+              state_subscription_only: true
+        then:
+          - lambda: |-
+              id(${auto_reflect_source_id}).publish_state(NAN);
+              id(${auto_reflect_source_id}_reported_unit).publish_state("");
+              id(publish_auto_reflect_temperature).execute(NAN);
+
+globals:
+  - id: auto_reflect_sensor_id
+    type: std::string
+    restore_value: true
+    max_restore_data_length: 127
+    initial_value: '""'
+
+text:
+  - platform: template
+    id: auto_reflect_sensor_input
+    name: AutoReflect Sensor Entity ID
+    entity_category: config
+    mode: text
+    min_length: 0
+    max_length: 127
+    pattern: '(sensor\.[a-z0-9_]+)?'
+    set_action:
+      - script.execute:
+          id: apply_auto_reflect_sensor
+          entity_id: !lambda return x;
+
+select:
+  - platform: template
+    id: ${auto_reflect_source_id}_unit
+    name: AutoReflect Sensor Unit
+    entity_category: config
+    options: [Auto, Celsius, Fahrenheit]
+    initial_option: Auto
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: update_auto_reflect_temperature
+
+sensor:
+  - platform: homeassistant
+    id: ${auto_reflect_source_id}
+    internal: true
+    filters:
+      - debounce: 1s
+      - heartbeat:
+          period: 2min
+          optimistic: true
+    on_value:
+      - script.execute: update_auto_reflect_temperature
+
+text_sensor:
+  - platform: template
+    id: ${auto_reflect_source_id}_reported_unit
+    internal: true
+    on_value:
+      - script.execute: update_auto_reflect_temperature
+
+script:
+  - id: apply_auto_reflect_sensor
+    parameters:
+      entity_id: string
+    then:
+      - lambda: |-
+          if (!entity_id.empty() &&
+              (entity_id.size() <= 7 || entity_id.size() > 127 || !entity_id.starts_with("sensor.") ||
+               !std::all_of(entity_id.begin() + 7, entity_id.end(), [](char c) {
+                 return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+               }))) {
+            ESP_LOGW("auto_reflect", "Enter a valid sensor entity ID or leave it blank");
+            return;
+          }
+
+          // Reuse the wizard's entity ID buffer for the value and its unit attribute.
+          static char *subscription_id = nullptr;
+          auto *server = api::global_api_server;
+          if (subscription_id == nullptr) {
+            const auto key = fnv1_hash("${auto_reflect_source_id}");
+            for (size_t i = 0; i < API_WIZARD_INPUT_COUNT; i++) {
+              api::WizardInputEntry input;
+              progmem_memcpy(&input, &api::API_WIZARD_INPUTS[i], sizeof(input));
+              if (input.key != key) continue;
+              subscription_id = input.entity_id;
+              break;
+            }
+            if (subscription_id == nullptr) {
+              ESP_LOGW("auto_reflect", "Room temperature subscription was not found");
+              return;
+            }
+            server->subscribe_home_assistant_state(subscription_id, "unit_of_measurement", [](StringRef value) {
+              id(${auto_reflect_source_id}_reported_unit).publish_state(value.c_str(), value.size());
+            });
+          }
+
+          if (entity_id != subscription_id) {
+            std::memcpy(subscription_id, entity_id.c_str(), entity_id.size() + 1);
+            id(publish_auto_reflect_temperature).execute(NAN);
+            id(${auto_reflect_source_id}).publish_state(NAN);
+            id(${auto_reflect_source_id}_reported_unit).publish_state("");
+            server->update_state_subscription_entity_id(subscription_id);
+            if (!entity_id.empty()) {
+              for (const auto &client : server->active_clients()) {
+                client->resend_state_subscriptions(subscription_id);
+              }
+            }
+          }
+          id(auto_reflect_sensor_id) = entity_id;
+          if (entity_id.empty()) id(publish_auto_reflect_temperature).execute(NAN);
+          id(auto_reflect_sensor_input).publish_state(entity_id);
+
+  - id: update_auto_reflect_temperature
+    then:
+      - lambda: |-
+          const float reading = id(${auto_reflect_source_id}).get_raw_state();
+          if (id(auto_reflect_sensor_id).empty() || !std::isfinite(reading) ||
+              !api::global_api_server->is_connected_with_state_subscription()) {
+            id(publish_auto_reflect_temperature).execute(NAN);
+            return;
+          }
+
+          const auto selected_unit = id(${auto_reflect_source_id}_unit).current_option();
+          const auto &reported_unit = id(${auto_reflect_source_id}_reported_unit).state;
+          if (selected_unit == "Celsius" || (selected_unit == "Auto" && reported_unit == "°C")) {
+            id(publish_auto_reflect_temperature).execute(reading);
+          } else if (selected_unit == "Fahrenheit" || (selected_unit == "Auto" && reported_unit == "°F")) {
+            id(publish_auto_reflect_temperature).execute((reading - 32.0f) * (5.0f / 9.0f));
+          } else if (selected_unit == "Auto" && reported_unit == "K") {
+            id(publish_auto_reflect_temperature).execute(reading - 273.15f);
+          } else {
+            id(publish_auto_reflect_temperature).execute(NAN);
+          }
+
+  - id: publish_auto_reflect_temperature
+    parameters:
+      temperature_c: float
+    then:
+      - lambda: id(${auto_reflect_hub_id}).set_auto_reflect_temperature(temperature_c);

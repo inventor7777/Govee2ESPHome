@@ -1,14 +1,27 @@
 # Ignore all content unless a rule below explicitly admits it.
 *
 !/.gitignore
+!/README.md
+!/govee-auto-reflect.yaml
 
-# To admit a component, open its directory and list the paths to publish.
-# Example:
-# !/h5106_monitor/
-# !/h5106_monitor/README.md
-# !/h5106_monitor/components/
-# !/h5106_monitor/components/**
-#
+!/heater/
+!/heater/**
+
+!/h7123_purifier/
+!/h7123_purifier/**
+
+!/h7122_purifier/
+!/h7122_purifier/**
+
+!/h5106_monitor/
+!/h5106_monitor/**
+
+!/h7126_purifier/
+!/h7126_purifier/**
+
+!/h7111_fan/
+!/h7111_fan/**
+
 # Keep generated Python files out of any admitted source tree.
 __pycache__/
 *.py[cod]
